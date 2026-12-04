@@ -1,15 +1,15 @@
 //! The build admission hook.
 //!
-//! The fleet runs builds through an admission scheduler (buildsched, "bob")
-//! that decides when a build may start. squeeze does not reimplement any of
+//! On a shared box, builds can run through an admission scheduler that
+//! decides when a build may start. squeeze does not reimplement any of
 //! that: when `SQUEEZE_ADMIT` holds a command prefix (for example
-//! `bob admit --`), squeeze re-runs itself under that prefix for the commands
+//! `admit --`), squeeze re-runs itself under that prefix for the commands
 //! that compile or run Crush code (`build`, `run`, `check`, `test`, bare
 //! `squeeze`):
 //!
 //! ```text
-//! SQUEEZE_ADMIT="bob admit --" squeeze build --release
-//!   → bob admit -- /path/to/squeeze build --release     (SQUEEZE_ADMITTED=1)
+//! SQUEEZE_ADMIT="admit --" squeeze build --release
+//!   → admit -- /path/to/squeeze build --release     (SQUEEZE_ADMITTED=1)
 //! ```
 //!
 //! The inner squeeze sees `SQUEEZE_ADMITTED=1` and does the work directly;

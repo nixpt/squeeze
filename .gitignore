@@ -1,16 +1,9 @@
-
 /target
 
-# dejavue: local-only artifacts
-.dejavue/fts.db
-.dejavue/*.tmp
-.dejavue/.first-use
-.dejavue/ingested.lock
-.dejavue/.locks/
-.dejavue/embeddings.jsonl
-.dejavue/embedder_circuit.json
-.dejavue/timeline.jsonl.bak-*
-
+# local tooling: never commit
+.jagent/
+.dejavue/
+CLAUDE.md
 
 # local [patch.crates-io] override for developing against crush-ast sources
 .cargo/config.toml

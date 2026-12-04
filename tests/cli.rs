@@ -570,3 +570,145 @@ fn new_lib_builds_and_tests() {
     let exists = env.run(env.root(), &["new", "my-lib"]);
     assert_eq!(exists.status.code(), Some(1), "{}", text(&exists));
 }
+
+/// A local git repo `name` (one tagged commit) with the given files.
+fn git_lib(env: &Env, name: &str, entry: &str, manifest_extra: &str, src: &str) -> String {
+    let repo = env.root().join(name);
+    write(
+        &repo,
+        &[
+            (
+                "capsule.toml",
+                &format!(
+                    "[capsule]\nname = \"{name}\"\nversion = \"0.1.0\"\nentry = \"{entry}\"\nlanguage = \"crush\"\n{manifest_extra}"
+                ),
+            ),
+            (entry, src),
+        ],
+    );
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-q", "-m", "v1"]);
+    git(&repo, &["tag", "-a", "v1", "-m", "v1"]);
+    format!("file://{}", repo.display())
+}
+
+#[test]
+fn transitive_git_dependency_through_a_path_library() {
+    let env = Env::new();
+    let url = git_lib(
+        &env,
+        "deep",
+        "deep.crush",
+        "",
+        "pub fn deep_word() {\n    return \"deep\"\n}\n",
+    );
+    let lib = env.new_pkg("midlib", &["--lib"]);
+    let add = env.run(&lib, &["add", "deep", "--git", &url, "--tag", "v1"]);
+    assert!(add.status.success(), "{}", text(&add));
+    write(
+        &lib,
+        &[(
+            "src/lib.crush",
+            "import deep { deep_word }\n\npub fn word() {\n    return deep_word()\n}\n",
+        )],
+    );
+    let app = env.new_pkg("app", &[]);
+    write(
+        &app,
+        &[(
+            "src/main.crush",
+            "import midlib { word }\n\nfn main() {\n    io.print(word())\n}\n",
+        )],
+    );
+    let add = env.run(&app, &["add", "midlib", "--path", "../midlib"]);
+    assert!(add.status.success(), "{}", text(&add));
+    // The app never names `deep`, yet the lock pins it.
+    let lock = std::fs::read_to_string(app.join("capsule.lock")).unwrap();
+    assert!(lock.contains("name = \"deep\""), "{lock}");
+    let run = env.run(&app, &["run"]);
+    assert!(run.status.success(), "{}", text(&run));
+    assert_eq!(stdout(&run), "deep\n");
+    // Removing the library prunes what only it pulled in.
+    let rm = env.run(&app, &["remove", "midlib"]);
+    assert!(rm.status.success(), "{}", text(&rm));
+    assert!(!app.join("capsule.lock").exists(), "stale transitive lock");
+}
+
+#[test]
+fn test_grants_and_step_limit_reach_the_tests() {
+    let env = Env::new();
+    let app = env.new_pkg("g", &[]);
+    write(
+        &app,
+        &[
+            (
+                "tests/clock.crush",
+                "fn main() {\n    let t = time.now_ms()\n    if t <= 0 {\n        sys.exit(1)\n    }\n}\n",
+            ),
+            (
+                "tests/spin.crush",
+                "fn main() {\n    let i = 0\n    while i < 50000 {\n        i = i + 1\n    }\n}\n",
+            ),
+        ],
+    );
+    let denied = env.run(&app, &["test", "clock"]);
+    assert_eq!(denied.status.code(), Some(1), "{}", text(&denied));
+    assert!(
+        text(&denied).contains("re-run with `squeeze test --time`"),
+        "{}",
+        text(&denied)
+    );
+    let granted = env.run(&app, &["test", "clock", "--time"]);
+    assert!(granted.status.success(), "{}", text(&granted));
+
+    let starved = env.run(&app, &["test", "spin", "--max-steps", "100"]);
+    assert_eq!(starved.status.code(), Some(1), "{}", text(&starved));
+    assert!(
+        text(&starved).contains("quota exceeded"),
+        "{}",
+        text(&starved)
+    );
+    let fed = env.run(&app, &["test", "spin", "--max-steps", "unlimited"]);
+    assert!(fed.status.success(), "{}", text(&fed));
+    let bad = env.run(&app, &["test", "--max-steps", "lots"]);
+    assert_eq!(bad.status.code(), Some(2), "{}", text(&bad));
+}
+
+#[test]
+fn tests_directory_that_is_a_package_runs_as_one_test() {
+    let env = Env::new();
+    let app = env.new_pkg("hub", &[]);
+    // greeting.crush from the scaffold would also run; drop it.
+    let _ = std::fs::remove_dir_all(app.join("tests"));
+    write(
+        &app,
+        &[
+            (
+                "tests/capsule.toml",
+                "[capsule]\nname = \"hub-tests\"\nversion = \"0.1.0\"\nentry = \"src/main.crush\"\nlanguage = \"crush\"\n",
+            ),
+            (
+                "tests/src/main.crush",
+                "fn main() {\n    io.print(\"checking\")\n}\n",
+            ),
+        ],
+    );
+    let ok = env.run(&app, &["test"]);
+    assert!(ok.status.success(), "{}", text(&ok));
+    assert!(
+        stdout(&ok).contains("test tests/ (package) ... ok"),
+        "{}",
+        text(&ok)
+    );
+    write(
+        &app,
+        &[(
+            "tests/src/main.crush",
+            "fn main() {\n    io.print(\"broken\")\n    sys.exit(7)\n}\n",
+        )],
+    );
+    let bad = env.run(&app, &["test"]);
+    assert_eq!(bad.status.code(), Some(1), "{}", text(&bad));
+    assert!(stdout(&bad).contains("broken"), "{}", text(&bad));
+}
