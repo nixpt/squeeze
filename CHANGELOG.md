@@ -7,6 +7,50 @@ to [Semantic Versioning](https://semver.org/) as documented in
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-03
+
+squeeze now runs on crush 0.13: `crush-pkg` and `crush-lang-sdk` are pinned
+to exactly 0.13.0 (were 0.10.0).
+
+### Fixed
+
+- `squeeze test` (and every command) on a package that imports `crush_test`
+  v0.1.x no longer fails with "Expected field name but found `fn`": the 0.10
+  frontend could not parse it, 0.13's can.
+- Transitive dependencies: `app -> path lib -> git lib` builds. crush-pkg 0.13
+  resolves a dependency's own dependencies and writes them into the unified
+  `capsule.lock`; before, `import semver` from the library failed with
+  "module not found".
+
+### Changed
+
+- `squeeze add` resolves the whole graph through crush-pkg and lets it write
+  `capsule.lock` (the dependency's own dependencies included), instead of
+  patching one lock entry itself. If resolving fails, `capsule.toml` is put
+  back as it was.
+- `squeeze remove` re-resolves, so the lock drops the dependency and anything
+  only it pulled in (a stale lock is only warned about, never fatal).
+- `capsule.lock` entries are now in crush-pkg's sorted order, so the first
+  `squeeze` run on an older lock may reorder it.
+- `rust-version` stays 1.95 (the floor of crush-pkg 0.13).
+
+### Added
+
+- `squeeze test` takes the same grants as `squeeze run`: `--fs`, `--fs-root`,
+  `--env`, `--time`, `--max-steps`; a failure caused by an ungranted
+  capability names the flag to pass. `run` gains `--fs-root` and `--max-steps`.
+  Grants stay explicit, as in crush-pkg 0.13; `[capabilities]` is still only
+  checked by `squeeze check`.
+- A `tests/` directory with its own `capsule.toml` is built and run as one
+  test (`test tests/ (package) ... ok`) instead of reporting "0 tests".
+- Tests for transitive dependencies, test grants and the step limit, and the
+  nested test package.
+
+### Housekeeping
+
+- `.jagent/`, `.dejavue/` and `CLAUDE.md` are ignored; the union-merge
+  `.gitattributes` for those files is gone.
+
 ## [0.2.0] - 2026-10-31
 
 squeeze is Crush's cargo again (SQUEEZE-8): the front door over crush-pkg,
@@ -41,7 +85,7 @@ crush-lang-sdk 0.10.0 (CRUSH-367 imports through the package).
 - `squeeze fmt [--check]` / `squeeze lint` hand off to polish
   (`$SQUEEZE_POLISH` or `polish` on PATH).
 - `SQUEEZE_ADMIT`: a command prefix that build, run, check and test re-run
-  themselves under (fleet build admission, e.g. buildsched/bob).
+  themselves under (build admission on a shared box).
 - `--offline` on every command.
 - `tests/cli.rs`: 11 end-to-end tests over the real binary (SQUEEZE-2, part).
 

@@ -3,18 +3,17 @@
 # compression library (jamolnng, 2020). The binary is still `squeeze`.
 name = "crush-squeeze"
 description = "Crush's cargo: create, build, run and test Crush programs (front door over crush-pkg)"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
-# The floor is set by the dependencies: crush-pkg / crush-lang-sdk 0.10 need 1.95.
+# The floor is set by the dependencies: crush-pkg / crush-lang-sdk 0.13 need 1.95.
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
-homepage = "https://github.com/nixpt/squeeze"
 repository = "https://github.com/nixpt/squeeze"
 readme = "README.md"
 keywords = ["crush", "build-tool", "cli"]
 categories = ["command-line-utilities", "development-tools::build-utils"]
 # Don't ship agent-memory / planning board in the published tarball.
-exclude = [".dejavue/**", ".jagent/**"]
+exclude = [".dejavue/**", ".jagent/**", "CLAUDE.md"]
 
 [[bin]]
 name = "squeeze"
@@ -22,13 +21,14 @@ path = "src/main.rs"
 
 [dependencies]
 # squeeze is the front door; crush-pkg (crush-ast) is the engine. Both come
-# from crates.io and move together (0.10 carries the CRUSH-367 import API).
+# from crates.io, pinned exactly, and move together (0.13: transitive
+# dependency resolution and the unified capsule.lock).
 # To develop against a local crush-ast checkout, use a gitignored
 # `.cargo/config.toml` `[patch.crates-io]` for BOTH crates (README
 # "Developing against local crush-ast").
-crush-pkg = "0.10.0"
+crush-pkg = "=0.13.0"
 # HostCapsBuilder: the run's capabilities and `sys.args()`.
-crush-lang-sdk = "0.10.0"
+crush-lang-sdk = "=0.13.0"
 anyhow = "1.0"
 clap = { version = "4", features = ["derive"] }
 toml_edit = "0.22"
