@@ -3,6 +3,11 @@
 **Crush's cargo**: the one command to create, build, run and test
 [Crush](https://github.com/nixpt/crush-ast) programs.
 
+Install: `cargo install crush-squeeze` (installs the `squeeze` binary; needs Rust
+1.95+). squeeze 0.3 is built on **crush 0.13** (`crush-pkg` / `crush-lang-sdk`
+0.13.0): packages and dependencies written for older crush frontends may need
+updating, and you need crush 0.13 to run `target/*.cvm1` outside squeeze.
+
 ```bash
 squeeze new hello --cli        # a command-line program, facet as a git dependency
 cd hello
@@ -78,20 +83,55 @@ older packages keep working.
 |---|---|
 | `squeeze new NAME [--cli \| --lib] [--dir DIR]` | Create a package in the standard layout. `--cli`: `import facet { facet_run }` with facet @ v0.2.0. `--lib`: `src/lib.crush`, no `main`. |
 | `squeeze build [--release]` | Compile to `target/NAME.cvm1` + `target/NAME.casm`. `--release` writes to `target/release/` instead. crush-frontend has no optimisation levels (its optimizer always runs), so the code is the same. |
-| `squeeze run [--release] [--fs] [--env] [--time] [-- ARGS…]` | Build, then run. `ARGS` are the program's `sys.args()`. `--fs`/`--env`/`--time` grant those capabilities. |
+| `squeeze run [--release] [GRANTS] [-- ARGS…]` | Build, then run. `ARGS` are the program's `sys.args()`. See [Capabilities](#capabilities-and-limits). |
 | `squeeze` | Same as `squeeze run`. |
 | `squeeze check` | Compile without writing `target/`, then compare the capabilities the program uses with `[capabilities]`. |
-| `squeeze test [FILTER]` | Compile and run each `tests/*.crush` in its own process, with `src/` and the dependencies importable. Output is shown only for failures. Ends with `test result: ok. N passed; M failed`. |
+| `squeeze test [FILTER] [GRANTS]` | Compile and run each `tests/*.crush` in its own process, with `src/` and the dependencies importable. Output is shown only for failures. Ends with `test result: ok. N passed; M failed`, and exits 1 if any failed. If `tests/` has its own `capsule.toml`, that package is built and run as one test. |
 | `squeeze clean` | Remove `target/`. |
-| `squeeze add NAME --git URL (--tag T \| --rev R \| --branch B)` | Add or replace a git dependency in `capsule.toml` and pin it in `capsule.lock`. A bad URL or tag changes nothing. |
+| `squeeze add NAME --git URL (--tag T \| --rev R \| --branch B)` | Add or replace a git dependency in `capsule.toml`; crush-pkg resolves the whole graph (the dependency's own dependencies too) and writes `capsule.lock`. A bad URL or tag changes nothing. |
 | `squeeze add NAME --path DIR` | Add a path dependency (written relative to the package). |
-| `squeeze remove NAME` | Remove a dependency from `capsule.toml` and `capsule.lock`. |
+| `squeeze remove NAME` | Remove a dependency from `capsule.toml` and re-resolve, so `capsule.lock` drops it and whatever only it pulled in. |
 | `squeeze fmt [--check]` / `squeeze lint` | Run [polish](https://github.com/nixpt/polish) over `src/` and `tests/`. Uses `$SQUEEZE_POLISH` if set, else `polish` on PATH. Says how to install it if neither exists. |
 
 Every command takes `--help`. `--offline` (or `CRUSH_PKG_OFFLINE=1`) never
 touches the network: git dependencies come from `capsule.lock` and the
 cache only. `add` and `remove` edit `capsule.toml` with `toml_edit`, so
 comments and formatting elsewhere in the file are kept.
+
+## Dependencies
+
+Dependencies are `[[dependencies]]` rows (`git` + `tag`/`rev`/`branch`, or
+`path`). They are transitive: a dependency's own dependencies are resolved by
+crush-pkg and pinned in your `capsule.lock`, so `app -> path lib -> git lib`
+builds without the app naming the last one.
+
+There is no separate dev-dependency section in crush-pkg 0.13, so a library
+that only tests use is a regular row. For crush-test:
+
+```bash
+squeeze add crush_test --git https://github.com/nixpt/crush-test --tag v0.1.1
+squeeze test
+```
+
+Adding a dependency **by name** from the registry is not available yet; it
+needs crush-pkg support (crush-ast#622). Once crush-pkg exposes it, `squeeze
+add NAME` will call it and keep the same lock handling.
+
+## Capabilities and limits
+
+squeeze follows crush-pkg 0.13: a program gets only what the operator grants
+on the command line. `[capabilities]` in `capsule.toml` is a declaration, not a
+grant; `squeeze check` compares it with what the code uses.
+
+| Flag (on `run` and `test`) | Meaning |
+|---|---|
+| `--fs`, `--fs-root DIR` | Filesystem capabilities, confined to `DIR` (default: the current directory) |
+| `--env` | Environment variables |
+| `--time` | The clock (`time.now`, `time.now_ms`, sleep) |
+| `--max-steps N\|unlimited` | VM instruction budget; overrides `[resources] gas`; the VM default is 1,000,000 |
+
+`squeeze test` passes the same grants to every test process. A test that
+needs something that wasn't granted fails with a hint naming the flag.
 
 **Output.** Status lines (`Compiling`, `Finished`, `Running`, …) go to
 stderr in cargo's style, so stdout carries only the program's output.
@@ -107,14 +147,14 @@ is python/node/bun/deno/sona/native hands it to crush-pkg's runner. `build`,
 
 ## Build admission (`SQUEEZE_ADMIT`)
 
-On a shared box, builds can be routed through an admission scheduler such as
-the fleet's buildsched (bob). squeeze doesn't decide admission itself. When
+On a shared box, builds can be routed through an admission scheduler.
+squeeze doesn't decide admission itself. When
 `SQUEEZE_ADMIT` holds a command prefix, squeeze re-runs itself under it for
 `build`, `run`, `check`, `test` and bare `squeeze`:
 
 ```bash
-SQUEEZE_ADMIT="bob admit --" squeeze build --release
-#   runs: bob admit -- /path/to/squeeze build --release   (with SQUEEZE_ADMITTED=1)
+SQUEEZE_ADMIT="admit --" squeeze build --release
+#   runs: admit -- /path/to/squeeze build --release   (with SQUEEZE_ADMITTED=1)
 ```
 
 The inner squeeze sees `SQUEEZE_ADMITTED=1` and does the work. The outer one
@@ -135,9 +175,8 @@ compression library. The command is still `squeeze`. Running a built
 
 ## Developing against local crush-ast
 
-squeeze depends on crates.io `crush-pkg`. This version needs crush-pkg API
-from crush-ast CRUSH-367 that isn't released yet (see `RELEASE.md`). To
-build against a crush-ast checkout, create a gitignored
+squeeze depends on crates.io `crush-pkg` and `crush-lang-sdk`, both pinned to
+exactly 0.13.0. To build against a crush-ast checkout, create a gitignored
 `.cargo/config.toml`:
 
 ```toml
@@ -158,10 +197,9 @@ cargo clippy --all-targets -- -D warnings
 ## Provenance
 
 Named after Crush's fruit-crushing metaphor (crush the grapes, squeeze the
-juice out: that's the build). In s474 (crush-ast CRUSH-167, decision C-4),
-squeeze's build-then-run flow was folded into `crush-pkg`, and squeeze was
-due to be archived. In SQUEEZE-8 it came back as the front door, with
-crush-pkg as the engine. See `.dejavue/decisions.md`.
+juice out: that's the build). squeeze's build-then-run flow was once folded into `crush-pkg` and squeeze was
+due to be archived; it came back as the front door, with crush-pkg as the
+engine.
 
 ## License
 

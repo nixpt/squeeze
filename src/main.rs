@@ -8,7 +8,7 @@
 //! call. squeeze owns only the UX: the command surface, status lines, exit
 //! codes, the test runner loop, `capsule.toml` editing for `add`/`remove`,
 //! and the hand-off to `polish` (fmt/lint) and to a build admission wrapper
-//! (`SQUEEZE_ADMIT`). See `.dejavue/decisions.md` (SQUEEZE-8).
+//! (`SQUEEZE_ADMIT`).
 //!
 //! Exit codes: 0 ok, 1 failure, 2 usage error; `run` (and a bare `squeeze`)
 //! exits with the program's own `sys.exit(n)` status.
@@ -74,6 +74,8 @@ enum Commands {
     Test {
         /// Only run tests whose file name contains this
         filter: Option<String>,
+        #[command(flatten)]
+        grants: GrantArgs,
     },
     /// Remove target/
     Clean,
@@ -94,7 +96,11 @@ enum Commands {
     Lint,
     /// Internal: compile and run one test file (used by `squeeze test`)
     #[command(name = "__test-one", hide = true)]
-    TestOne { file: PathBuf },
+    TestOne {
+        file: PathBuf,
+        #[command(flatten)]
+        grants: GrantArgs,
+    },
 }
 
 #[derive(Args, Clone, Default)]
@@ -106,19 +112,81 @@ struct BuildArgs {
     release: bool,
 }
 
-#[derive(Args, Clone, Default)]
-struct RunArgs {
-    #[command(flatten)]
-    build: BuildArgs,
-    /// Grant the filesystem capabilities, confined to the current directory
+/// Host capabilities a run or a test may use. Same flags and meaning as
+/// `crush-pkg run` (0.13): nothing with authority is ambient, the grant is
+/// the operator's, and `capsule.toml` `[capabilities]` is only a declaration
+/// that `squeeze check` compares against what the code uses.
+#[derive(Args, Clone)]
+struct GrantArgs {
+    /// Grant the filesystem capabilities, confined to --fs-root
     #[arg(long)]
     fs: bool,
+    /// Directory the --fs grant is confined to (default: the current directory)
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    fs_root: PathBuf,
     /// Grant environment-variable access
     #[arg(long)]
     env: bool,
     /// Grant the clock
     #[arg(long)]
     time: bool,
+    /// Maximum VM instruction steps, or `unlimited` (default: the manifest's
+    /// `[resources] gas`, else the VM default of 1,000,000)
+    #[arg(long, value_name = "N", value_parser = parse_steps)]
+    max_steps: Option<usize>,
+}
+
+impl Default for GrantArgs {
+    fn default() -> Self {
+        Self {
+            fs: false,
+            fs_root: PathBuf::from("."),
+            env: false,
+            time: false,
+            max_steps: None,
+        }
+    }
+}
+
+fn parse_steps(s: &str) -> Result<usize, String> {
+    if s.eq_ignore_ascii_case("unlimited") {
+        return Ok(usize::MAX);
+    }
+    s.parse()
+        .map_err(|_| format!("expected a non-negative integer or `unlimited`, got `{s}`"))
+}
+
+impl GrantArgs {
+    /// The flags to pass on to a child `squeeze` process (`--fs-root` made
+    /// absolute, since the child runs in the package root).
+    fn to_flags(&self) -> anyhow::Result<Vec<String>> {
+        let mut flags = Vec::new();
+        for (on, flag) in [
+            (self.fs, "--fs"),
+            (self.env, "--env"),
+            (self.time, "--time"),
+        ] {
+            if on {
+                flags.push(flag.to_string());
+            }
+        }
+        if self.fs {
+            let root = std::path::absolute(&self.fs_root)?;
+            flags.push(format!("--fs-root={}", root.display()));
+        }
+        if let Some(n) = self.max_steps {
+            flags.push(format!("--max-steps={n}"));
+        }
+        Ok(flags)
+    }
+}
+
+#[derive(Args, Clone, Default)]
+struct RunArgs {
+    #[command(flatten)]
+    build: BuildArgs,
+    #[command(flatten)]
+    grants: GrantArgs,
     /// Arguments for the program (`sys.args()`)
     #[arg(last = true)]
     args: Vec<String>,
@@ -187,15 +255,15 @@ fn dispatch(cli: Cli) -> anyhow::Result<ExitCode> {
         Some(Commands::Build(b)) => cmd_build(&b, offline).map(|_| ExitCode::SUCCESS),
         Some(Commands::Run(r)) => cmd_run(&r, offline),
         Some(Commands::Check) => cmd_check(offline),
-        Some(Commands::Test { filter }) => cmd_test(filter.as_deref(), offline),
+        Some(Commands::Test { filter, grants }) => cmd_test(filter.as_deref(), &grants, offline),
         Some(Commands::Clean) => cmd_clean(),
         Some(Commands::Add(a)) => cmd_add(a, offline),
-        Some(Commands::Remove { name }) => cmd_remove(&name),
+        Some(Commands::Remove { name }) => cmd_remove(&name, offline),
         Some(Commands::Fmt { check }) => {
             cmd_polish(if check { &["fmt", "--check"] } else { &["fmt"] })
         }
         Some(Commands::Lint) => cmd_polish(&["lint"]),
-        Some(Commands::TestOne { file }) => cmd_test_one(&file, offline),
+        Some(Commands::TestOne { file, grants }) => cmd_test_one(&file, &grants, offline),
         None => cmd_run(&RunArgs::default(), offline),
     }
 }
@@ -308,14 +376,14 @@ fn build_package(
     Ok(Built { output, cvm1 })
 }
 
-fn runner(manifest: &Manifest, r: &RunArgs) -> CrushRunner {
+fn runner(manifest: &Manifest, grants: &GrantArgs, args: &[String]) -> CrushRunner {
     let caps = crush_lang_sdk::HostCapsBuilder::new()
-        .fs(r.fs)
-        .fs_root(".")
-        .env(r.env)
-        .time(r.time)
+        .fs(grants.fs)
+        .fs_root(grants.fs_root.to_string_lossy())
+        .env(grants.env)
+        .time(grants.time)
         .stdlib(true)
-        .args(r.args.clone())
+        .args(args.to_vec())
         .build();
     let mut runner = CrushRunner {
         host_caps: Some(caps),
@@ -323,6 +391,9 @@ fn runner(manifest: &Manifest, r: &RunArgs) -> CrushRunner {
     };
     if let Some(gas) = manifest.resources.gas {
         runner.quotas.max_steps = usize::try_from(gas).unwrap_or(usize::MAX);
+    }
+    if let Some(n) = grants.max_steps {
+        runner.quotas.max_steps = n;
     }
     runner
 }
@@ -340,7 +411,7 @@ fn cmd_run(r: &RunArgs, offline: bool) -> anyhow::Result<ExitCode> {
         let runner = crush_pkg::runners::get_runner_for_payload(&entry, &manifest);
         return finish(runner.run(&manifest, &entry, &r.args)?);
     }
-    let crush_runner = runner(&manifest, r);
+    let crush_runner = runner(&manifest, &r.grants, &r.args);
     let built = build_package(manifest, root.clone(), &r.build, offline)?;
     let shown = rel(&root, &built.cvm1);
     let mut line = format!("`{shown}`");
@@ -425,7 +496,7 @@ fn cmd_check(offline: bool) -> anyhow::Result<ExitCode> {
 /// run in its own `squeeze __test-one` process, so a test's output is
 /// captured and shown only when it fails, and one test can't take the
 /// others down.
-fn cmd_test(filter: Option<&str>, offline: bool) -> anyhow::Result<ExitCode> {
+fn cmd_test(filter: Option<&str>, grants: &GrantArgs, offline: bool) -> anyhow::Result<ExitCode> {
     let (manifest, root, _) = load_package()?;
     let tests_dir = root.join("tests");
     let mut files: Vec<PathBuf> = match std::fs::read_dir(&tests_dir) {
@@ -458,19 +529,43 @@ fn cmd_test(filter: Option<&str>, offline: bool) -> anyhow::Result<ExitCode> {
         .offline(offline)
         .quiet(true)
         .resolve()?;
+    let flags = grants.to_flags()?;
+    // (shown name, directory to run in, arguments for the child squeeze)
+    let mut jobs: Vec<(String, PathBuf, Vec<String>)> = Vec::new();
+    // A `tests/` that is itself a package (it has its own capsule.toml and
+    // its own dependencies) is one test: build it, run it, pass if it exits 0.
+    if filter.is_none_or(|f| "tests".contains(f))
+        && crush_pkg::manifest::manifest_path(&tests_dir).is_some()
+    {
+        let nested = Manifest::from_file(
+            &crush_pkg::manifest::manifest_path(&tests_dir).unwrap_or_default(),
+        )
+        .with_context(|| format!("reading the manifest in {}", tests_dir.display()))?;
+        PackageBuilder::new(nested, tests_dir.clone())
+            .offline(offline)
+            .quiet(true)
+            .resolve()?;
+        let mut args = vec!["--offline".to_string(), "run".to_string()];
+        args.extend(flags.iter().cloned());
+        jobs.push(("tests/ (package)".to_string(), tests_dir.clone(), args));
+    }
+    for file in &files {
+        let mut args = vec!["--offline".to_string(), "__test-one".to_string()];
+        args.push(file.display().to_string());
+        args.extend(flags.iter().cloned());
+        jobs.push((rel(&root, file), root.clone(), args));
+    }
     println!(
         "\nrunning {} test{}",
-        files.len(),
-        if files.len() == 1 { "" } else { "s" }
+        jobs.len(),
+        if jobs.len() == 1 { "" } else { "s" }
     );
     let exe = std::env::current_exe().context("locating the squeeze executable")?;
     let mut failed: Vec<(String, String)> = Vec::new();
-    for file in &files {
-        let shown = rel(&root, file);
+    for (shown, dir, args) in &jobs {
         let out = std::process::Command::new(&exe)
-            .args(["--offline", "__test-one"])
-            .arg(file)
-            .current_dir(&root)
+            .args(args)
+            .current_dir(dir)
             .env_remove(admit::ENV_ADMIT)
             .stdin(std::process::Stdio::null())
             .output()
@@ -485,7 +580,8 @@ fn cmd_test(filter: Option<&str>, offline: bool) -> anyhow::Result<ExitCode> {
                 .status
                 .code()
                 .map_or("a signal".to_string(), |c| format!("status {c}"));
-            failed.push((shown, format!("{text}(exited with {code})")));
+            let hint = grant_hint(&text);
+            failed.push((shown.clone(), format!("{text}(exited with {code}){hint}")));
         }
     }
     if !failed.is_empty() {
@@ -494,7 +590,7 @@ fn cmd_test(filter: Option<&str>, offline: bool) -> anyhow::Result<ExitCode> {
             println!("\n---- {name} ----\n{}", text.trim_end());
         }
     }
-    let passed = files.len() - failed.len();
+    let passed = jobs.len() - failed.len();
     let verdict = if failed.is_empty() { "ok" } else { "FAILED" };
     println!(
         "\ntest result: {verdict}. {passed} passed; {} failed\n",
@@ -507,10 +603,25 @@ fn cmd_test(filter: Option<&str>, offline: bool) -> anyhow::Result<ExitCode> {
     })
 }
 
-fn cmd_test_one(file: &Path, offline: bool) -> anyhow::Result<ExitCode> {
+/// When a failure is the VM refusing a capability the run wasn't granted,
+/// say which flag grants it.
+fn grant_hint(output: &str) -> String {
+    let Some(rest) = output.split("unknown capability: ").nth(1) else {
+        return String::new();
+    };
+    let cap = rest.split_whitespace().next().unwrap_or_default();
+    let flag = match cap.split('.').next() {
+        Some("fs" | "text") => "--fs",
+        Some("env") => "--env",
+        Some("time" | "async") => "--time",
+        _ => return String::new(),
+    };
+    format!("\nhint: `{cap}` is not granted; re-run with `squeeze test {flag}`")
+}
+
+fn cmd_test_one(file: &Path, grants: &GrantArgs, offline: bool) -> anyhow::Result<ExitCode> {
     let (manifest, root, _) = load_package()?;
-    let r = RunArgs::default();
-    let crush_runner = runner(&manifest, &r);
+    let crush_runner = runner(&manifest, grants, &[]);
     let builder = PackageBuilder::new(manifest, root)
         .offline(offline)
         .quiet(true);
@@ -527,6 +638,17 @@ fn cmd_clean() -> anyhow::Result<ExitCode> {
         status("Removed", &rel(&root, &target));
     }
     Ok(ExitCode::SUCCESS)
+}
+
+/// Re-resolve the package at `manifest_path` with crush-pkg (fetching what
+/// isn't cached, unless offline); that rewrites the unified `capsule.lock`.
+fn relock(manifest_path: &Path, root: &Path, offline: bool) -> anyhow::Result<()> {
+    let manifest = Manifest::from_file(manifest_path)?;
+    PackageBuilder::new(manifest, root.to_path_buf())
+        .offline(offline)
+        .quiet(true)
+        .resolve()?;
+    Ok(())
 }
 
 fn cmd_add(a: AddArgs, offline: bool) -> anyhow::Result<ExitCode> {
@@ -577,13 +699,16 @@ fn cmd_add(a: AddArgs, offline: bool) -> anyhow::Result<ExitCode> {
     } else {
         None
     };
+    let before = std::fs::read_to_string(&manifest_path)?;
     let replaced = edit::upsert_dependency(&manifest_path, &dep)?;
-    let mut lock = crush_pkg::gitdep::read_lock(&root)?;
-    lock.retain(|e| e.name != dep.name);
-    if let Some(entry) = &lock_entry {
-        lock.push(entry.clone());
+    // Let crush-pkg resolve the whole graph (the new dependency's own
+    // dependencies included) and write the unified capsule.lock; if that
+    // fails, leave capsule.toml as it was.
+    let relock = relock(&manifest_path, &root, offline);
+    if let Err(e) = relock {
+        std::fs::write(&manifest_path, before)?;
+        return Err(e.context(format!("resolving `{}`'s dependencies", dep.name)));
     }
-    crush_pkg::gitdep::write_lock(&root, &lock)?;
     let pinned = lock_entry
         .map(|e| format!(" @ {}", &e.rev[..12]))
         .unwrap_or_default();
@@ -597,14 +722,18 @@ fn cmd_add(a: AddArgs, offline: bool) -> anyhow::Result<ExitCode> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_remove(name: &str) -> anyhow::Result<ExitCode> {
+fn cmd_remove(name: &str, offline: bool) -> anyhow::Result<ExitCode> {
     let (_, root, manifest_path) = load_package()?;
     if !edit::remove_dependency(&manifest_path, name)? {
         bail!("dependency `{name}` is not in {}", manifest_path.display());
     }
-    let mut lock = crush_pkg::gitdep::read_lock(&root)?;
-    lock.retain(|e| e.name != name);
-    crush_pkg::gitdep::write_lock(&root, &lock)?;
+    // Re-resolve so capsule.lock drops the removed dependency and anything
+    // only it pulled in. If the remaining graph can't be resolved right now
+    // (e.g. not cached while offline), the next build rewrites the lock.
+    let relock = relock(&manifest_path, &root, offline);
+    if let Err(e) = relock {
+        status::warning(&format!("capsule.lock not refreshed: {e:#}"));
+    }
     status("Removing", name);
     Ok(ExitCode::SUCCESS)
 }
