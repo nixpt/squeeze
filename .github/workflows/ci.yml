@@ -2,7 +2,7 @@ name: ci
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
   pull_request:
 
 permissions:
@@ -25,7 +25,7 @@ jobs:
       - name: git identity for the tests
         run: |
           git config --global user.name "squeeze ci"
-          git config --global user.email "ci@squeeze.invalid"
+          git config --global user.email "squeeze-ci"
           git config --global init.defaultBranch main
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
