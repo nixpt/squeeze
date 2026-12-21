@@ -7,6 +7,12 @@ to [Semantic Versioning](https://semver.org/) as documented in
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-21
+
+- ci: run on pushes to main as well as master (branch rename)
+
+
+
 ## [0.2.0] - 2026-10-31
 
 squeeze is Crush's cargo again (SQUEEZE-8): the front door over crush-pkg,
