@@ -3,11 +3,12 @@
 # compression library (jamolnng, 2020). The binary is still `squeeze`.
 name = "crush-squeeze"
 description = "Crush's cargo: create, build, run and test Crush programs (front door over crush-pkg)"
-version = "0.3.0"
+version = "0.2.2"
 edition = "2024"
 # The floor is set by the dependencies: crush-pkg / crush-lang-sdk 0.15 need 1.95.
 rust-version = "1.95"
 license = "MIT OR Apache-2.0"
+homepage = "https://github.com/nixpt/squeeze"
 repository = "https://github.com/nixpt/squeeze"
 readme = "README.md"
 keywords = ["crush", "build-tool", "cli"]

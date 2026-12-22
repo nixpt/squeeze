@@ -4,7 +4,7 @@
 [Crush](https://github.com/nixpt/crush-ast) programs.
 
 Install: `cargo install crush-squeeze` (installs the `squeeze` binary; needs Rust
-1.95+). squeeze 0.3 is built on **crush 0.15** (`crush-pkg` / `crush-lang-sdk`
+1.95+). squeeze is built on **crush 0.15** (`crush-pkg` / `crush-lang-sdk`
 0.15.0): packages and dependencies written for older crush frontends may need
 updating, and you need crush 0.15 to run `target/*.cvm1` outside squeeze.
 

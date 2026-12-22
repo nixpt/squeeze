@@ -7,8 +7,6 @@ to [Semantic Versioning](https://semver.org/) as documented in
 
 ## [Unreleased]
 
-## [0.3.0] - 2026-12-22
-
 squeeze now runs on crush 0.15: `crush-pkg` and `crush-lang-sdk` are pinned
 to exactly 0.15.0 (were 0.10.0).
 
@@ -46,11 +44,6 @@ to exactly 0.15.0 (were 0.10.0).
 - Tests for transitive dependencies, test grants and the step limit, and the
   nested test package.
 
-### Housekeeping
-
-- `.jagent/`, `.dejavue/` and `CLAUDE.md` are ignored; the union-merge
-  `.gitattributes` for those files is gone.
-
 ## [0.2.2] - 2026-12-21
 
 - ci: drop the email from the test git identity; push trigger on main only
@@ -60,6 +53,8 @@ to exactly 0.15.0 (were 0.10.0).
 ## [0.2.1] - 2026-12-21
 
 - ci: run on pushes to main as well as master (branch rename)
+
+
 
 ## [0.2.0] - 2026-10-31
 
